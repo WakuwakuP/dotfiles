@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Offline setup checks. Never modify real services, packages, or crontabs.
+# curl is a local stub, so the setup test message cannot leave this process.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,6 +14,30 @@ CONFIG="$XDG_CONFIG_HOME/dotfiles/reboot-notify.json"
 CRON="$TEMP_DIR/crontab"
 LOG="$TEMP_DIR/log"
 WEBHOOK='https://discord.com/api/webhooks/123/test-token'
+mkdir -p "$TEMP_DIR/bin"
+cat > "$TEMP_DIR/bin/curl" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cat > "${CURL_CONFIG_OUT:?}"
+data=''
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == --data-binary ]]; then
+    data=${2-}
+    shift 2
+    continue
+  fi
+  shift
+done
+printf '%s\n' "$data" > "${CURL_CAPTURE:?}"
+printf '1\n' >> "${CURL_LOG:?}"
+printf '%s' "${HTTP_STATUS:-204}"
+exit "${CURL_EXIT:-0}"
+EOF
+chmod +x "$TEMP_DIR/bin/curl"
+export PATH="$TEMP_DIR/bin:${PATH}"
+export CURL_CONFIG_OUT="$TEMP_DIR/curl-config"
+export CURL_CAPTURE="$TEMP_DIR/payload.json"
+export CURL_LOG="$TEMP_DIR/curl-log"
 
 sudo() { printf 'sudo %s\n' "$*" >> "$LOG"; }
 reboot_notify_cron_ready() {
@@ -40,7 +65,7 @@ run_setup() {
 }
 
 run_setup ''
-[[ ! -e "$CONFIG" && ! -e "$CRON" ]]
+[[ ! -e "$CONFIG" && ! -e "$CRON" && ! -e "$CURL_LOG" ]]
 echo 'OK   Empty input without saved URL skips configuration'
 
 run_setup "$WEBHOOK"
@@ -49,6 +74,12 @@ jq -e --arg url "$WEBHOOK" '.webhook_url == $url' "$CONFIG" >/dev/null
 [[ $(grep -c ' # dotfiles-reboot-notify$' "$CRON") == 1 ]]
 grep -q '^0 12 \* \* \* ' "$CRON"
 grep -q cron-ready "$LOG"
+[[ $(grep -c . "$CURL_LOG") == 1 ]]
+jq -e --arg content '再起動通知のテスト送信です。このメッセージが届けば Webhook の設定は有効です。' \
+  '.content == $content and (.username | type == "string" and length > 0 and length <= 80) and .allowed_mentions.parse == []' \
+  "$CURL_CAPTURE" >/dev/null
+grep -Fq "$WEBHOOK" "$CURL_CONFIG_OUT"
+grep -Fq 'test message sent' "$TEMP_DIR/stdout"
 ! grep -Fq "$WEBHOOK" "$CRON" "$TEMP_DIR/stdout" "$TEMP_DIR/stderr" "$LOG"
 # Parse the generated cron command using /bin/sh; verify quoted paths round-trip.
 cron_command=$(sed 's/^0 12 \* \* \* //' "$CRON")
@@ -56,6 +87,16 @@ printf '%s\n' "${cron_command/\/bin\/bash/printf '%s\\n'}" > "$TEMP_DIR/parse-co
 /bin/sh "$TEMP_DIR/parse-command.sh" > "$TEMP_DIR/parsed"
 grep -Fxq "$CONFIG" "$TEMP_DIR/parsed"
 echo 'OK   Secure config, service check, daily job, and quoted paths'
+
+cp "$CONFIG" "$TEMP_DIR/config-before-send"
+cp "$CRON" "$TEMP_DIR/cron-before-send"
+if HTTP_STATUS=429 run_setup "$WEBHOOK"; then exit 1; fi
+if CURL_EXIT=28 run_setup "$WEBHOOK"; then exit 1; fi
+cmp "$CONFIG" "$TEMP_DIR/config-before-send"
+cmp "$CRON" "$TEMP_DIR/cron-before-send"
+! grep -Fq "$WEBHOOK" "$TEMP_DIR/stderr"
+! grep -Fq 'test message sent' "$TEMP_DIR/stdout"
+echo 'OK   Failed test send leaves config and crontab unchanged'
 
 printf 'MAILTO=test@example.com\n5 1 * * * echo keep-me\n' >> "$CRON"
 run_setup ''

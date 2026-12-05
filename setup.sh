@@ -30,7 +30,7 @@ Steps (each can be skipped):
   6. Install starship (fast prompt; replaces powerline-shell)
   7. Symlink Cursor user rules to ~/.cursor/rules
   8. Set up GitHub, SSH, and GPG credentials (interactive only)
-  9. Set up Discord reboot notifications and daily cron (interactive only)
+  9. Set up Discord reboot notifications, send a test message, and register daily cron (interactive only)
 EOF
 }
 

@@ -48,7 +48,7 @@ step_reboot_notify() (
     [[ "$existing" =~ ^https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_.-]+$ ]] || existing=''
   fi
 
-  info "Notify Discord of hostname and packages every day at 12:00 until reboot; no test message will be sent"
+  info "Notify Discord of hostname and packages every day at 12:00 until reboot; a test message is sent before the Webhook URL is saved"
   if [[ -n "$existing" ]]; then
     printf 'Discord Webhook URL (hidden; empty keeps existing): ' >&2
   else
@@ -102,11 +102,17 @@ step_reboot_notify() (
   if ! printf '%s' "$webhook_url" | jq -Rs '{webhook_url: .}' > "$config_temp"; then
     return 1
   fi
-  chmod 600 "$config_temp" && mv -f -- "$config_temp" "$config_file" || return 1
+  chmod 600 "$config_temp" || return 1
+  # Confirm Discord accepted the URL before replacing the saved config or crontab.
+  if ! bash "$script" --test --config "$config_temp"; then
+    fail "Discord test message failed; notification settings were not changed"
+    return 1
+  fi
+  mv -f -- "$config_temp" "$config_file" || return 1
   config_temp=''
   if ! crontab "$temp_dir/new"; then
     fail "notification config saved, but crontab registration failed"
     return 1
   fi
-  ok "reboot notification configured: daily at 12:00 (system timezone), cron is running"
+  ok "reboot notification configured: daily at 12:00 (system timezone), cron is running; test message sent"
 )

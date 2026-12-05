@@ -37,6 +37,19 @@ jq -e '.content | contains("不明")' "$TEMP_DIR/stdout" >/dev/null
 [[ ! -e "$CAPTURE" ]]
 echo 'OK   Dry-run needs no marker or config and never sends'
 
+run --test
+jq -e --arg content '再起動通知のテスト送信です。このメッセージが届けば Webhook の設定は有効です。' \
+  '.username == "test-host" and .content == $content and .allowed_mentions.parse == []' "$CAPTURE" >/dev/null
+grep -Fq "$WEBHOOK" "$TEMP_DIR/curl-config"
+echo 'OK   Test send checks the webhook without a reboot marker'
+
+rm -f "$CAPTURE"
+run --test --dry-run
+jq -e --arg content '再起動通知のテスト送信です。このメッセージが届けば Webhook の設定は有効です。' \
+  '.content == $content' "$TEMP_DIR/stdout" >/dev/null
+[[ ! -e "$CAPTURE" ]]
+echo 'OK   Test dry-run prints the test message and does not send'
+
 touch "$REBOOT_FILE"
 printf 'linux-image\nlibc"test\\pkg\n@everyone\n' > "$PACKAGES_FILE"
 run
@@ -59,6 +72,7 @@ for config in '{' '[]' '{"webhook_url":"http://example.com/secret"}'; do
   printf '%s' "$config" > "$CONFIG"
   rm -f "$CAPTURE"
   if run; then echo 'FAIL invalid config accepted' >&2; exit 1; fi
+  if run --test; then echo 'FAIL invalid config accepted for test send' >&2; exit 1; fi
   [[ ! -e "$CAPTURE" ]]
   ! grep -q secret "$TEMP_DIR/stderr"
 done
@@ -67,5 +81,7 @@ echo 'OK   Invalid config never sends or leaks secrets'
 printf '{"webhook_url":"%s"}\n' "$WEBHOOK" > "$CONFIG"
 if HTTP_STATUS=429 run; then echo 'FAIL HTTP error ignored' >&2; exit 1; fi
 if CURL_EXIT=28 run; then echo 'FAIL timeout ignored' >&2; exit 1; fi
+if HTTP_STATUS=429 run --test; then echo 'FAIL HTTP error ignored for test send' >&2; exit 1; fi
+if CURL_EXIT=28 run --test; then echo 'FAIL timeout ignored for test send' >&2; exit 1; fi
 ! grep -Fq "$WEBHOOK" "$TEMP_DIR/stderr"
 echo 'OK   HTTP and network failures return errors without leaking URL'
