@@ -60,7 +60,7 @@ clone 済みの場合はこちら。
 6. `starship`（`powerline-shell` の代替。プロンプトが速い）
 7. Cursor ルールを `~/.cursor/rules` へ
 8. GitHub / SSH / GPG の機密情報セットアップ（対話実行時のみ）
-9. Ubuntu 再起動通知（Discord）設定（任意。`scripts/check-reboot.sh` の設定）
+9. Ubuntu 再起動通知（Discord）設定（任意。Webhook のテスト送信と `scripts/check-reboot.sh` の設定）
 
 ### 対話セットアップのフロー
 
@@ -132,9 +132,11 @@ flowchart TD
     R3 -->|不正な入力| Error
     R3 -->|Yes| R4[既存crontabを読み込む]
     R4 --> R5[cronを起動し稼働確認 systemdなら自動起動も有効化]
-    R5 --> R6[Webhookを権限600で保存]
-    R6 --> R7[管理マーカー付きの12時ジョブを重複なく登録]
-    R7 --> Notes
+    R5 --> R6[テストメッセージを送信]
+    R6 -->|失敗| Error
+    R6 -->|成功| R7[Webhookを権限600で保存]
+    R7 --> R8[管理マーカー付きの12時ジョブを重複なく登録]
+    R8 --> Notes
 
     Notes[手動設定するプラグインと機密情報の注意を表示] --> Done([セットアップ完了])
 ```
@@ -259,21 +261,22 @@ git commit -m "変更内容"
 
 `scripts/check-reboot.sh` は `/var/run/reboot-required` がある場合だけ Discord Webhook に通知する。投稿者名はホスト名、本文には `/var/run/reboot-required.pkgs` のパッケージ一覧を含める。Ubuntu Pro の契約は不要で、このマーカーファイルを生成する Ubuntu の更新機構が対象。自動再起動や Ubuntu Pro / 自動更新の設定変更は行わない。
 
-`--dry-run` では送信を行わず本文のみを確認できる。
+`--dry-run` では送信を行わず本文のみを確認できる。`--test` は再起動マーカーがなくても、保存済み Webhook へテストメッセージを送る。
 
 ### setup.sh への統合
 
 `setup.sh` の 9/9 のステップとして再起動通知設定を追加。既定は `No`。
-Yes の場合は次を行う（実送信はしない）。
+Yes の場合は次を行う。
 
 - `curl` / `jq` / `cron` / `ca-certificates` が不足していれば `apt` で導入
 - Webhook URL は **非表示入力**で受け取り
 - 有効な既存設定がある場合は **空入力で再利用**
 - 既存設定がなく空入力ならこのステップをスキップ
-- 保存先は `${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/reboot-notify.json`（`mode 600`）
-- 一般ユーザー `crontab` に毎日12時実行のジョブを追加（既存ジョブは維持）
-- cron ジョブは管理マーカー付きで重複なく更新
 - cron サービスの起動確認（systemd: `sudo systemctl enable --now cron` + `systemctl is-active --quiet cron`、非systemd: `sudo service cron start` + `sudo service cron status`）
+- 形式が正しい URL へテストメッセージを1通送る
+- テスト送信が成功してから `${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/reboot-notify.json`（`mode 600`）へ保存し、一般ユーザー `crontab` に毎日12時のジョブを登録する
+- テスト送信に失敗した場合は、設定ファイルも crontab も変更しない
+- cron ジョブは管理マーカー付きで重複なく更新（既存の無関係なジョブは維持）
 
 この対話フローも `install.sh` のワンライナー経由で実行できる。master へ公開する場合は通常どおり `commit` / `push` / `merge` が必要。
 
@@ -306,6 +309,9 @@ nano "$CONFIG_FILE"
 # 再起動マーカーなしでも本文を確認できる（外部送信なし）
 bash ~/.dotfiles/scripts/check-reboot.sh --dry-run
 
+# 保存済みの Webhook へテストメッセージを送る（再起動マーカーは不要）
+bash ~/.dotfiles/scripts/check-reboot.sh --test
+
 # 再起動が必要な場合だけ実際に送信する
 bash ~/.dotfiles/scripts/check-reboot.sh
 
@@ -324,7 +330,7 @@ crontab -e
 
 WSL が停止中は通知されず、実行時刻を過ぎたジョブの追跡実行も行わない。非systemd環境ではサービスを起動して稼働確認するが、OS起動時の自動起動までは設定しない。手動設定の場合も cron サービスが動いていることを確認する。
 
-再起動するまで実行のたびに通知し、ホスト名とパッケージ名が Discord に送信される。`setup.sh` 側は設定/登録時に実送信を行わない。パッケージ一覧がない場合は「不明」として通知し、長い一覧は文字数制限に合わせて省略する。メンションは無効化し、通信失敗・HTTPエラーは終了コード1を返す。自動リトライは行わない。
+再起動するまで実行のたびに通知し、ホスト名とパッケージ名が Discord に送信される。セットアップでは Webhook URL を保存する前にテストメッセージを1通送り、Discord が受け取ってから設定と cron を書き込む。テスト送信に失敗した場合は、設定ファイルも crontab も変更しない。パッケージ一覧がない場合は「不明」として通知し、長い一覧は文字数制限に合わせて省略する。メンションは無効化し、通信失敗・HTTPエラーは終了コード1を返す。自動リトライは行わない。
 
 オフラインの回帰テスト:
 

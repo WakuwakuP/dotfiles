@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Notify Discord when Ubuntu reports that a reboot is required.
+# --test sends one configuration check and does not require that marker.
 
 main() {
   local config="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/reboot-notify.json"
   local reboot_file="${REBOOT_FILE:-/var/run/reboot-required}"
   local packages_file="${PACKAGES_FILE:-/var/run/reboot-required.pkgs}"
-  local dry_run=0 packages='' server_name payload webhook_url status dependency
+  local dry_run=0 test_send=0 packages='' server_name payload webhook_url status dependency
 
   while (($#)); do
     case "$1" in
@@ -18,15 +19,16 @@ main() {
         shift 2
         ;;
       --dry-run) dry_run=1; shift ;;
+      --test) test_send=1; shift ;;
       --help|-h)
-        echo 'Usage: bash check-reboot.sh [--config FILE] [--dry-run]'
+        echo 'Usage: bash check-reboot.sh [--config FILE] [--dry-run] [--test]'
         return 0
         ;;
       *) echo 'check-reboot: 不明な引数です' >&2; return 1 ;;
     esac
   done
 
-  [[ "$dry_run" == 1 || -f "$reboot_file" ]] || return 0
+  [[ "$dry_run" == 1 || "$test_send" == 1 || -f "$reboot_file" ]] || return 0
   for dependency in jq hostname; do
     if ! command -v "$dependency" >/dev/null 2>&1; then
       printf 'check-reboot: %s が必要です\n' "$dependency" >&2
@@ -34,23 +36,33 @@ main() {
     fi
   done
 
-  if [[ -e "$packages_file" ]]; then
-    if ! packages=$(cat -- "$packages_file" 2>/dev/null); then
-      echo 'check-reboot: パッケージ一覧を読み込めません' >&2
-      return 1
-    fi
-  fi
   server_name=$(hostname) || return 1
-  payload=$(jq -n --arg name "$server_name" --arg packages "$packages" '
-    ($packages | split("\n") | map(select(length > 0)) | join(" ")) as $reason
-    | ("システムの再起動が必要です。\n原因パッケージ: "
-       + (if $reason == "" then "不明" else $reason end)) as $content
-    | {
+  if [[ "$test_send" == 1 ]]; then
+    payload=$(jq -n --arg name "$server_name" '
+      {
         username: $name[:80],
-        content: ($content | if length > 2000 then .[:1999] + "…" else . end),
+        content: "再起動通知のテスト送信です。このメッセージが届けば Webhook の設定は有効です。",
         allowed_mentions: {parse: []}
       }
-  ') || return 1
+    ') || return 1
+  else
+    if [[ -e "$packages_file" ]]; then
+      if ! packages=$(cat -- "$packages_file" 2>/dev/null); then
+        echo 'check-reboot: パッケージ一覧を読み込めません' >&2
+        return 1
+      fi
+    fi
+    payload=$(jq -n --arg name "$server_name" --arg packages "$packages" '
+      ($packages | split("\n") | map(select(length > 0)) | join(" ")) as $reason
+      | ("システムの再起動が必要です。\n原因パッケージ: "
+         + (if $reason == "" then "不明" else $reason end)) as $content
+      | {
+          username: $name[:80],
+          content: ($content | if length > 2000 then .[:1999] + "…" else . end),
+          allowed_mentions: {parse: []}
+        }
+    ') || return 1
+  fi
 
   if [[ "$dry_run" == 1 ]]; then
     printf '%s\n' "$payload"
